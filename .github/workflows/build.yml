@@ -9,7 +9,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout app repo
+        uses: actions/checkout@v7
 
       - name: Install cross-compiler
         run: |
@@ -26,20 +27,35 @@ jobs:
           set -euo pipefail
           SRC=/tmp/doomgeneric/doomgeneric
           APP=/tmp/work/y2-doomgeneric
+          rm -rf "$APP"
           mkdir -p "$APP"
+
           cp "$SRC"/*.h "$APP"/
-          # Upstream's own object list, without its X11 backend
           OBJS=$(sed -n 's/^SRC_DOOM = //p' "$SRC/Makefile" | tr -d '\r')
           for o in $OBJS; do
-            [ "$o" = doomgeneric_xlib.o ] || cp "$SRC/${o%.o}.c" "$APP"/
+            case "$o" in
+              doomgeneric_xlib.o|doomgeneric_sdl.o|doomgeneric_win.o|doomgeneric_allegro.o)
+                ;;
+              *)
+                [ -f "$SRC/${o%.o}.c" ] && cp "$SRC/${o%.o}.c" "$APP"/
+                ;;
+            esac
           done
-          cp doomgeneric_y2.c manifest.json icon.png "$APP"/
-          # Doom draws at 320x200; the wrapper scales that to the screen
+
+          cp "$GITHUB_WORKSPACE/doomgeneric_y2.c" "$GITHUB_WORKSPACE/manifest.json" "$APP"/
+          [ -f "$GITHUB_WORKSPACE/icon.png" ] && cp "$GITHUB_WORKSPACE/icon.png" "$APP"/
+          [ -f "$GITHUB_WORKSPACE/doom1.wad" ] && cp "$GITHUB_WORKSPACE/doom1.wad" "$APP"/
+
           sed -i -E 's/(define DOOMGENERIC_RESX) 640/\1 320/; s/(define DOOMGENERIC_RESY) 400/\1 200/' "$APP/doomgeneric.h"
           grep -q 'DOOMGENERIC_RESX 320' "$APP/doomgeneric.h"
 
+          ls -la "$APP"
+
       - name: Build and validate with y2app
-        run: python3 /tmp/Y2Linux/sdk/y2app build /tmp/work/y2-doomgeneric
+        run: |
+          set -euo pipefail
+          python3 /tmp/Y2Linux/sdk/y2app build /tmp/work/y2-doomgeneric
+          find /tmp/work/y2-doomgeneric/build -maxdepth 4 -ls
 
       - name: Upload ARM app
         uses: actions/upload-artifact@v4
