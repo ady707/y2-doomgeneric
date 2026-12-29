@@ -27,10 +27,20 @@ jobs:
           rm -rf /tmp/work/y2-doomgeneric
           mkdir -p /tmp/work/y2-doomgeneric
           cp -r /tmp/doomgeneric/doomgeneric/* /tmp/work/y2-doomgeneric/
-          cp manifest.json doomgeneric_y2.c /tmp/work/y2-doomgeneric/
-          [ -f doomgeneric.c ] && cp doomgeneric.c /tmp/work/y2-doomgeneric/
-          [ -f doomgeneric.h ] && cp doomgeneric.h /tmp/work/y2-doomgeneric/
-          [ -f icon.png ] && cp icon.png /tmp/work/y2-doomgeneric/
+          cp "$GITHUB_WORKSPACE/manifest.json" /tmp/work/y2-doomgeneric/manifest.json
+          [ -f "$GITHUB_WORKSPACE/doomgeneric.c" ] && cp "$GITHUB_WORKSPACE/doomgeneric.c" /tmp/work/y2-doomgeneric/doomgeneric.c
+          [ -f "$GITHUB_WORKSPACE/doomgeneric.h" ] && cp "$GITHUB_WORKSPACE/doomgeneric.h" /tmp/work/y2-doomgeneric/doomgeneric.h
+          [ -f "$GITHUB_WORKSPACE/icon.png" ] && cp "$GITHUB_WORKSPACE/icon.png" /tmp/work/y2-doomgeneric/icon.png
+
+          rm -f /tmp/work/y2-doomgeneric/doomgeneric_*.c \
+                /tmp/work/y2-doomgeneric/i_sdl*.c \
+                /tmp/work/y2-doomgeneric/i_allegro*.c \
+                /tmp/work/y2-doomgeneric/i_video.c \
+                /tmp/work/y2-doomgeneric/i_sound.c \
+                /tmp/work/y2-doomgeneric/i_cdmus.c \
+                /tmp/work/y2-doomgeneric/i_endoom.c
+
+          cp "$GITHUB_WORKSPACE/doomgeneric_y2.c" /tmp/work/y2-doomgeneric/doomgeneric_y2.c
           ls -la /tmp/work/y2-doomgeneric
 
       - name: Check with y2app
@@ -49,13 +59,8 @@ jobs:
             INC_FLAGS="$INC_FLAGS -I$SDK_INC"
           fi
 
-          # Find any SDK archive/shared libs if present
           SDK_LIBS=$(find /tmp/Y2Linux -type f \( -name "liby2*.a" -o -name "liby2*.so*" \) 2>/dev/null || true)
           echo "Detected SDK libs: ${SDK_LIBS:-none}"
-
-          # Avoid duplicate main() if doomgeneric.c is in both repo and upstream
-          rm -f /tmp/work/y2-doomgeneric/doomgeneric.c
-          [ -f "$GITHUB_WORKSPACE/doomgeneric.c" ] && cp "$GITHUB_WORKSPACE/doomgeneric.c" /tmp/work/y2-doomgeneric/doomgeneric.c
 
           SRCS=""
           for f in *.c; do
