@@ -9,13 +9,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout app repo
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Install cross-compiler and deps
+      - name: Install cross-compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y git python3 make gcc libsdl2-dev pkg-config gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
+          sudo apt-get install -y gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
 
       - name: Fetch Y2Linux and doomgeneric
         run: |
@@ -24,83 +23,27 @@ jobs:
 
       - name: Stage app folder
         run: |
-          rm -rf /tmp/work/y2-doomgeneric
-          mkdir -p /tmp/work/y2-doomgeneric
-          cp -r /tmp/doomgeneric/doomgeneric/* /tmp/work/y2-doomgeneric/
-          cp "$GITHUB_WORKSPACE/manifest.json" /tmp/work/y2-doomgeneric/manifest.json
-          [ -f "$GITHUB_WORKSPACE/doomgeneric.c" ] && cp "$GITHUB_WORKSPACE/doomgeneric.c" /tmp/work/y2-doomgeneric/doomgeneric.c
-          [ -f "$GITHUB_WORKSPACE/doomgeneric.h" ] && cp "$GITHUB_WORKSPACE/doomgeneric.h" /tmp/work/y2-doomgeneric/doomgeneric.h
-          [ -f "$GITHUB_WORKSPACE/icon.png" ] && cp "$GITHUB_WORKSPACE/icon.png" /tmp/work/y2-doomgeneric/icon.png
-
-          rm -f /tmp/work/y2-doomgeneric/doomgeneric_*.c \
-                /tmp/work/y2-doomgeneric/i_sdl*.c \
-                /tmp/work/y2-doomgeneric/i_allegro*.c \
-                /tmp/work/y2-doomgeneric/i_video.c \
-                /tmp/work/y2-doomgeneric/i_sound.c \
-                /tmp/work/y2-doomgeneric/i_cdmus.c \
-                /tmp/work/y2-doomgeneric/i_endoom.c
-
-          cp "$GITHUB_WORKSPACE/doomgeneric_y2.c" /tmp/work/y2-doomgeneric/doomgeneric_y2.c
-          ls -la /tmp/work/y2-doomgeneric
-
-      - name: Check with y2app
-        run: |
-          export PATH="$PATH:/tmp/Y2Linux/sdk"
-          which y2app || true
-          y2app check /tmp/work/y2-doomgeneric
-
-      - name: Compile ARM binary with arm-linux-gnueabihf-gcc
-        run: |
-          set -e
-          cd /tmp/work/y2-doomgeneric
-
-          SDK_INC=$(find /tmp/Y2Linux -name "y2program.h" -exec dirname {} \; | head -n 1 || true)
-          echo "Detected SDK include dir: ${SDK_INC:-none}"
-          INC_FLAGS="-I."
-          [ -n "$SDK_INC" ] && INC_FLAGS="$INC_FLAGS -I$SDK_INC"
-
-          SDK_LIBS=$(find /tmp/Y2Linux -type f \( -name "liby2*.a" -o -name "liby2*.so*" \) 2>/dev/null || true)
-          echo "Detected SDK libs: ${SDK_LIBS:-none}"
-
-          test -f doomgeneric_y2.c
-          grep -n "main(" doomgeneric_y2.c || echo "NO main( IN doomgeneric_y2.c"
-
-          arm-linux-gnueabihf-gcc -O2 -w $INC_FLAGS -c doomgeneric_y2.c -o doomgeneric_y2.o
-          arm-linux-gnueabihf-nm -g --defined-only doomgeneric_y2.o | grep main || echo "NO main SYMBOL IN doomgeneric_y2.o"
-
-          SRCS=""
-          for f in *.c; do
-            case "$f" in
-              doomgeneric_y2.c)
-                ;;
-              doomgeneric_*.c|i_sdl*.c|i_allegro*.c|i_video.c|i_sound.c|i_cdmus.c|i_endoom.c)
-                ;;
-              *)
-                SRCS="$SRCS $f"
-                ;;
-            esac
+          set -euo pipefail
+          SRC=/tmp/doomgeneric/doomgeneric
+          APP=/tmp/work/y2-doomgeneric
+          mkdir -p "$APP"
+          cp "$SRC"/*.h "$APP"/
+          # Upstream's own object list, without its X11 backend
+          OBJS=$(sed -n 's/^SRC_DOOM = //p' "$SRC/Makefile" | tr -d '\r')
+          for o in $OBJS; do
+            [ "$o" = doomgeneric_xlib.o ] || cp "$SRC/${o%.o}.c" "$APP"/
           done
+          cp doomgeneric_y2.c manifest.json icon.png "$APP"/
+          # Doom draws at 320x200; the wrapper scales that to the screen
+          sed -i -E 's/(define DOOMGENERIC_RESX) 640/\1 320/; s/(define DOOMGENERIC_RESY) 400/\1 200/' "$APP/doomgeneric.h"
+          grep -q 'DOOMGENERIC_RESX 320' "$APP/doomgeneric.h"
 
-          set +e
-          arm-linux-gnueabihf-gcc -O2 -w \
-            $INC_FLAGS \
-            doomgeneric_y2.o \
-            $SRCS \
-            $SDK_LIBS \
-            -lm -lpthread \
-            -o y2-doomgeneric > /tmp/build.log 2>&1
-          RC=$?
-          set -e
+      - name: Build and validate with y2app
+        run: python3 /tmp/Y2Linux/sdk/y2app build /tmp/work/y2-doomgeneric
 
-          echo "=== ERRORS & LINKER OUTPUT ==="
-          grep -E "error:|undefined reference|collect2:" /tmp/build.log || true
-          echo "=== LAST 25 LINES ==="
-          tail -n 25 /tmp/build.log
-
-          exit $RC
-
-      - name: Upload ARM binary artifact
+      - name: Upload ARM app
         uses: actions/upload-artifact@v4
         with:
           name: y2-doomgeneric-armhf
-          path: /tmp/work/y2-doomgeneric/y2-doomgeneric
+          path: /tmp/work/y2-doomgeneric/build/y2-doomgeneric/
+          if-no-files-found: error
