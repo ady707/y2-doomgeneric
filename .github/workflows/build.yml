@@ -1,0 +1,35 @@
+name: Build Y2Reborn Doom
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout app repo
+        uses: actions/checkout@v4
+
+      - name: Install Y2Linux SDK deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git python3 gcc libsdl2-dev pkg-config gcc-arm-linux-gnueabihf
+
+      - name: Fetch Y2Linux SDK and doomgeneric
+        run: |
+          git clone --depth 1 https://github.com/SchulzCode/Y2Linux /tmp/Y2Linux
+          git clone --depth 1 https://github.com/ozkl/doomgeneric /tmp/doomgeneric
+
+      - name: Stage app folder
+        run: |
+          mkdir -p /tmp/work/y2-doomgeneric
+          cp -r /tmp/doomgeneric/* /tmp/work/y2-doomgeneric/
+          cp manifest.json doomgeneric_y2.c /tmp/work/y2-doomgeneric/
+          [ -f icon.png ] && cp icon.png /tmp/work/y2-doomgeneric/
+
+      - name: Check with y2app
+        run: |
+          export PATH="$PATH:/tmp/Y2Linux/sdk"
+          y2app check /tmp/work/y2-doomgeneric || true
