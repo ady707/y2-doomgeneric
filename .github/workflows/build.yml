@@ -15,7 +15,7 @@ jobs:
       - name: Install cross-compiler and deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y git python3 make gcc libsdl2-dev pkg-config gcc-arm-linux-gnueabihf
+          sudo apt-get install -y git python3 make gcc libsdl2-dev pkg-config gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
 
       - name: Fetch Y2Linux and doomgeneric
         run: |
@@ -62,11 +62,17 @@ jobs:
           SDK_LIBS=$(find /tmp/Y2Linux -type f \( -name "liby2*.a" -o -name "liby2*.so*" \) 2>/dev/null || true)
           echo "Detected SDK libs: ${SDK_LIBS:-none}"
 
+          test -f doomgeneric_y2.c || { echo "ERROR: doomgeneric_y2.c missing in staged folder"; exit 1; }
+          ls -la /tmp/work/y2-doomgeneric/doomgeneric_y2.c
+          grep -n "main(" /tmp/work/y2-doomgeneric/doomgeneric_y2.c || echo "NO main( IN doomgeneric_y2.c"
+
+          arm-linux-gnueabihf-gcc -O2 -w $INC_FLAGS -c doomgeneric_y2.c -o doomgeneric_y2.o
+          arm-linux-gnueabihf-nm -g --defined-only doomgeneric_y2.o | grep main || echo "NO main SYMBOL IN doomgeneric_y2.o"
+
           SRCS=""
           for f in *.c; do
             case "$f" in
               doomgeneric_y2.c)
-                SRCS="$SRCS $f"
                 ;;
               doomgeneric_*.c|i_sdl*.c|i_allegro*.c|i_video.c|i_sound.c|i_cdmus.c|i_endoom.c)
                 ;;
@@ -76,8 +82,11 @@ jobs:
             esac
           done
 
+          echo "SRCS=$SRCS"
+
           arm-linux-gnueabihf-gcc -O2 -w \
             $INC_FLAGS \
+            doomgeneric_y2.o \
             $SRCS \
             $SDK_LIBS \
             -lm -lpthread \
