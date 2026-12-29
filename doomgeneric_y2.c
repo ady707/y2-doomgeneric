@@ -67,10 +67,17 @@ void DG_DrawFrame(void) {
     if (!DG_ScreenBuffer || !y2_lit(prog)) return;
     uint32_t *dst = y2_pixels(prog);
     int w = y2_width(prog), h = y2_height(prog);
+    if (!dst || w <= 0 || h <= 0) return;
+
     for (int y = 0; y < h; y++) {
-        const pixel_t *src = DG_ScreenBuffer + (size_t)(y * DOOMGENERIC_RESY / h) * DOOMGENERIC_RESX;
-        for (int x = 0; x < w; x++)
-            *dst++ = src[x * DOOMGENERIC_RESX / w] & 0xffffff;
+        int sy = (DOOMGENERIC_RESY > 0) ? (y * DOOMGENERIC_RESY / h) : 0;
+        if (sy >= DOOMGENERIC_RESY) sy = DOOMGENERIC_RESY - 1;
+        const pixel_t *src = DG_ScreenBuffer + (size_t)sy * DOOMGENERIC_RESX;
+        for (int x = 0; x < w; x++) {
+            int sx = (DOOMGENERIC_RESX > 0) ? (x * DOOMGENERIC_RESX / w) : 0;
+            if (sx >= DOOMGENERIC_RESX) sx = DOOMGENERIC_RESX - 1;
+            *dst++ = src[sx] & 0xffffff;
+        }
     }
     y2_present(prog);
 }
@@ -144,13 +151,16 @@ static const char *find_wad(void) {
             if (ok == 0) {
                 FILE *f = fopen(path, "rb");
                 char hdr[4] = {0};
-                if (f) {
-                    size_t r = fread(hdr, 1, 4, f);
-                    fclose(f);
+                size_t r = f ? fread(hdr, 1, 4, f) : 0;
+                if (f) fclose(f);
+
+                if (r == 4 && copied >= 1024 &&
+                    (memcmp(hdr, "IWAD", 4) == 0 || memcmp(hdr, "PWAD", 4) == 0)) {
                     fprintf(stderr, "WAD %s -> %s (%zu bytes, hdr=%.4s)\n",
-                            name, path, copied, r == 4 ? hdr : "????");
+                            name, path, copied, hdr);
+                    return path;
                 }
-                return path;
+                unlink(path);
             }
         }
     }
