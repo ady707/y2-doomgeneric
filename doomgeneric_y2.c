@@ -1,226 +1,122 @@
-#include <errno.h>
-#include <stdbool.h>
-#include <stdint.h>
+/* DoomGeneric on Y2Linux. The WAD goes in the root of the SD card or Internal Storage. */
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <unistd.h>
-
 #include "doomgeneric.h"
+#include "doomkeys.h"
+#include "doomstat.h"
 #include "y2program.h"
 
-#define KEY_QUEUE_SIZE 64
+static y2_program *prog;
+static struct { int pressed; unsigned char key; } queue[64];
+static unsigned head, tail;
+static unsigned char wheel_key;      /* the wheel has no release: we send one later */
+static int64_t wheel_until;
 
-/* Standard Doom key codes */
-#define DOOM_KEY_RIGHTARROW 0xae
-#define DOOM_KEY_LEFTARROW  0xaa
-#define DOOM_KEY_UPARROW    0xac
-#define DOOM_KEY_DOWNARROW  0xad
-#define DOOM_KEY_ENTER      13
-#define DOOM_KEY_ESCAPE     27
-#define DOOM_KEY_FIRE       0xa3 /* RCTRL */
-#define DOOM_KEY_USE        32   /* SPACE */
+static void push(int pressed, unsigned char key) {
+    if (!key || tail - head >= 64) return;
+    queue[tail % 64].pressed = pressed;
+    queue[tail++ % 64].key = key;
+}
 
-typedef struct {
-    int pressed;
-    unsigned char key;
-} queued_key_t;
-
-static y2_program *g_prog = NULL;
-static queued_key_t g_key_queue[KEY_QUEUE_SIZE];
-static int g_key_head = 0;
-static int g_key_tail = 0;
-static bool g_should_exit = false;
-
-static void push_key(int pressed, unsigned char key) {
-    int next = (g_key_tail + 1) % KEY_QUEUE_SIZE;
-    if (next == g_key_head) {
+static void button(int pressed, int b) {
+    if (b == Y2_WHEEL_BACK || b == Y2_WHEEL_ON) {
+        if (!pressed) return;
+        bool back = b == Y2_WHEEL_BACK;
+        unsigned char k = menuactive ? (back ? KEY_UPARROW : KEY_DOWNARROW)
+                                     : (back ? KEY_LEFTARROW : KEY_RIGHTARROW);
+        if (wheel_key != k) { push(0, wheel_key); push(1, k); wheel_key = k; }
+        wheel_until = y2_ms() + 120;
         return;
     }
-    g_key_queue[g_key_tail].pressed = pressed;
-    g_key_queue[g_key_tail].key = key;
-    g_key_tail = next;
-}
-
-static unsigned char map_y2_button(int button) {
-    switch (button) {
-        case Y2_WHEEL_BACK: return DOOM_KEY_UPARROW;
-        case Y2_WHEEL_ON:   return DOOM_KEY_DOWNARROW;
-        case Y2_PREVIOUS:   return DOOM_KEY_LEFTARROW;
-        case Y2_NEXT:       return DOOM_KEY_RIGHTARROW;
-        case Y2_SELECT:     return DOOM_KEY_ENTER;
-        case Y2_PLAY:       return DOOM_KEY_FIRE;
-        case Y2_VOLUME_UP:  return DOOM_KEY_USE;
-        case Y2_BACK:       return DOOM_KEY_ESCAPE;
-        default:            return 0;
+    switch (b) {
+    case Y2_PLAY:        push(pressed, KEY_UPARROW); break;
+    case Y2_VOLUME_DOWN: push(pressed, KEY_DOWNARROW); break;
+    case Y2_NEXT:        push(pressed, KEY_FIRE); break;
+    case Y2_PREVIOUS:    push(pressed, KEY_USE); break;
+    case Y2_SELECT:      push(pressed, KEY_ENTER); push(pressed, KEY_FIRE); break;
+    case Y2_VOLUME_UP:   push(pressed, 'y'); break;   /* answers "quit?" prompts */
+    case Y2_BACK:        push(pressed, KEY_ESCAPE); break;
     }
 }
 
-static void check_wad_paths(y2_program *prog) {
-    static const char *const sdk_wads[] = {
-        "sd/doom1.wad",
-        "sd/doom.wad",
-        "sd/doom2.wad",
-        "internal/doom1.wad",
-        "internal/doom.wad",
-        "internal/doom2.wad"
-    };
-
-    for (size_t i = 0; i < sizeof(sdk_wads) / sizeof(sdk_wads[0]); ++i) {
-        int fd = y2_open_file(prog, sdk_wads[i]);
-        if (fd >= 0) {
-            fprintf(stderr, "Found IWAD via y2_open_file: %s\n", sdk_wads[i]);
-            close(fd);
-            return;
-        }
-    }
-
-    static const char *const posix_dirs[] = {
-        ".",
-        "/mnt/sdcard",
-        "/sdcard",
-        "/media/sdcard",
-        "/mnt/extsd"
-    };
-    static const char *const wad_names[] = {
-        "doom1.wad",
-        "doom.wad",
-        "doom2.wad"
-    };
-
-    for (size_t d = 0; d < sizeof(posix_dirs) / sizeof(posix_dirs[0]); ++d) {
-        for (size_t w = 0; w < sizeof(wad_names) / sizeof(wad_names[0]); ++w) {
-            char path[512];
-            snprintf(path, sizeof(path), "%s/%s", posix_dirs[d], wad_names[w]);
-            if (access(path, R_OK) == 0) {
-                fprintf(stderr, "Found IWAD at %s\n", path);
-                if (strcmp(posix_dirs[d], ".") != 0) {
-                    (void)chdir(posix_dirs[d]);
-                }
-                return;
-            }
-        }
-    }
-
-    fprintf(stderr, "Warning: no IWAD found in sd/, internal/, or standard mount paths\n");
-}
-
-static void pump_events(int timeout_ms) {
-    if (!g_prog || g_should_exit) {
-        return;
-    }
-
-    int remaining = timeout_ms;
-    int64_t start_ms = y2_ms();
-
+/* Handle events, waiting at most ms. */
+static void pump(int ms) {
+    int64_t until = y2_ms() + ms;
     for (;;) {
-        int wait_ms = (timeout_ms < 0) ? -1 : remaining;
-        y2_event ev = y2_wait(g_prog, wait_ms);
-
-        if (ev.kind == Y2_NOTHING) {
-            break;
-        } else if (ev.kind == Y2_PRESSED) {
-            unsigned char k = map_y2_button(ev.button);
-            if (k != 0) {
-                push_key(1, k);
-            }
-        } else if (ev.kind == Y2_RELEASED) {
-            unsigned char k = map_y2_button(ev.button);
-            if (k != 0) {
-                push_key(0, k);
-            }
-        } else if (ev.kind == Y2_REDRAW) {
-            DG_DrawFrame();
-        } else if (ev.kind == Y2_END) {
-            g_should_exit = true;
-            y2_close(g_prog);
-            g_prog = NULL;
-            _exit(0);
-        }
-
-        if (timeout_ms <= 0) {
-            break;
-        }
-
-        int64_t elapsed = y2_ms() - start_ms;
-        if (elapsed >= (int64_t)timeout_ms) {
-            break;
-        }
-        remaining = timeout_ms - (int)elapsed;
+        int64_t left = until - y2_ms();
+        y2_event e = y2_wait(prog, left > 0 ? (int)left : 0);
+        if (e.kind == Y2_END) { y2_close(prog); _exit(0); }
+        if (e.kind == Y2_PRESSED) button(1, e.button);
+        if (e.kind == Y2_RELEASED) button(0, e.button);
+        if (e.kind == Y2_REDRAW) DG_DrawFrame();
+        if (e.kind == Y2_NOTHING && y2_ms() >= until) return;
     }
 }
 
-void DG_Init(void) {
-    g_prog = y2_open();
-    if (!g_prog) {
-        fprintf(stderr, "y2_open failed: %s\n", strerror(errno));
-        exit(1);
-    }
-    check_wad_paths(g_prog);
-}
+void DG_Init(void) {}   /* main() has opened the screen */
 
 void DG_DrawFrame(void) {
-    if (!g_prog || g_should_exit || !DG_ScreenBuffer || !y2_lit(g_prog)) {
-        return;
+    if (!DG_ScreenBuffer || !y2_lit(prog)) return;
+    uint32_t *dst = y2_pixels(prog);
+    int w = y2_width(prog), h = y2_height(prog);
+    for (int y = 0; y < h; y++) {
+        const pixel_t *src = DG_ScreenBuffer + y * DOOMGENERIC_RESY / h * DOOMGENERIC_RESX;
+        for (int x = 0; x < w; x++)
+            *dst++ = src[x * DOOMGENERIC_RESX / w] & 0xffffff;
     }
-
-    uint32_t *dst = y2_pixels(g_prog);
-    int dst_w = y2_width(g_prog);
-    int dst_h = y2_height(g_prog);
-    if (!dst || dst_w <= 0 || dst_h <= 0) {
-        return;
-    }
-
-    int copy_w = (DOOMGENERIC_RESX < dst_w) ? DOOMGENERIC_RESX : dst_w;
-    int copy_h = (DOOMGENERIC_RESY < dst_h) ? DOOMGENERIC_RESY : dst_h;
-
-    for (int y = 0; y < copy_h; ++y) {
-        const pixel_t *src_row = DG_ScreenBuffer + ((size_t)y * DOOMGENERIC_RESX);
-        uint32_t *dst_row = dst + ((size_t)y * (size_t)dst_w);
-        for (int x = 0; x < copy_w; ++x) {
-#ifdef CMAP256
-            dst_row[x] = (uint32_t)src_row[x];
-#else
-            dst_row[x] = (uint32_t)src_row[x] & 0x00FFFFFFu;
-#endif
-        }
-    }
-
-    (void)y2_present(g_prog);
+    y2_present(prog);
 }
 
-void DG_SleepMs(uint32_t ms) {
-    if (!g_prog || g_should_exit) {
-        return;
-    }
-    pump_events((int)ms);
-}
-
-uint32_t DG_GetTicksMs(void) {
-    return (uint32_t)y2_ms();
-}
+void DG_SleepMs(uint32_t ms) { pump((int)ms); }
+uint32_t DG_GetTicksMs(void) { return (uint32_t)y2_ms(); }
+void DG_SetWindowTitle(const char *title) { (void)title; }
 
 int DG_GetKey(int *pressed, unsigned char *key) {
-    if (g_prog && !g_should_exit) {
-        pump_events(0);
-    }
-
-    if (g_key_head == g_key_tail) {
-        return 0;
-    }
-
-    queued_key_t item = g_key_queue[g_key_head];
-    g_key_head = (g_key_head + 1) % KEY_QUEUE_SIZE;
-
-    if (pressed) {
-        *pressed = item.pressed;
-    }
-    if (key) {
-        *key = item.key;
-    }
+    pump(0);
+    if (wheel_key && y2_ms() >= wheel_until) { push(0, wheel_key); wheel_key = 0; }
+    if (head == tail) return 0;
+    *pressed = queue[head % 64].pressed;
+    *key = queue[head++ % 64].key;
     return 1;
 }
 
-void DG_SetWindowTitle(const char *title) {
-    (void)title;
+/* Give Doom a path, ending in the WAD's name, to a file the player opened for us. */
+static const char *find_wad(void) {
+    static const char *names[] = { "doom1.wad", "doom.wad", "doom2.wad", "freedoom1.wad", "freedoom2.wad" };
+    static const char *places[] = { "sd", "internal" };
+    static char path[64];
+    for (int p = 0; p < 2; p++)
+        for (int n = 0; n < 5; n++) {
+            char name[64], target[32];
+            snprintf(name, sizeof name, "%s/%s", places[p], names[n]);
+            int fd = y2_open_file(prog, name);
+            if (fd < 0) continue;
+            snprintf(target, sizeof target, "/proc/self/fd/%d", fd);
+            snprintf(path, sizeof path, "/tmp/%s", names[n]);
+            unlink(path);
+            if (!symlink(target, path)) return path;
+            close(fd);
+        }
+    return NULL;
+}
+
+int main(void) {
+    if (!(prog = y2_open())) { perror("y2_open"); return 1; }
+    const char *wad = find_wad();
+    if (!wad) {
+        y2_fill(prog, 0, 0, y2_width(prog), y2_height(prog), 0);
+        y2_text(prog, 20, 100, "No WAD found.", 0xffffff);
+        y2_text(prog, 20, 140, "Put doom1.wad on the SD card. Hold Back to leave.", 0xffffff);
+        y2_present(prog);
+        for (;;) {
+            y2_event e = y2_wait(prog, -1);
+            if (e.kind == Y2_END) { y2_close(prog); return 0; }
+            if (e.kind == Y2_REDRAW) y2_present(prog);
+        }
+    }
+    if (chdir("/tmp")) perror("chdir");   /* config and savegames: temporary */
+    static char *args[] = { "doom", "-iwad", NULL, NULL };
+    args[2] = (char *)wad;
+    doomgeneric_Create(3, args);
+    for (;;) doomgeneric_Tick();
 }
