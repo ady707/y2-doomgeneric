@@ -1,0 +1,11 @@
+	{
+  "schema": 1,
+  "id": "y2-doomgeneric",
+  "name": "Doom",
+  "version": "1",
+  "api": 2,
+  "role": "app",
+  "exec": "y2-doomgeneric",
+  "description": "DoomGeneric port for Y2Reborn.",
+  "permissions": ["files", "sound"]
+}
