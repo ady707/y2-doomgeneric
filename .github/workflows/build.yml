@@ -51,20 +51,19 @@ jobs:
 
       - name: Compile ARM binary with arm-linux-gnueabihf-gcc
         run: |
+          set -e
           cd /tmp/work/y2-doomgeneric
+
           SDK_INC=$(find /tmp/Y2Linux -name "y2program.h" -exec dirname {} \; | head -n 1 || true)
           echo "Detected SDK include dir: ${SDK_INC:-none}"
           INC_FLAGS="-I."
-          if [ -n "$SDK_INC" ]; then
-            INC_FLAGS="$INC_FLAGS -I$SDK_INC"
-          fi
+          [ -n "$SDK_INC" ] && INC_FLAGS="$INC_FLAGS -I$SDK_INC"
 
           SDK_LIBS=$(find /tmp/Y2Linux -type f \( -name "liby2*.a" -o -name "liby2*.so*" \) 2>/dev/null || true)
           echo "Detected SDK libs: ${SDK_LIBS:-none}"
 
-          test -f doomgeneric_y2.c || { echo "ERROR: doomgeneric_y2.c missing in staged folder"; exit 1; }
-          ls -la /tmp/work/y2-doomgeneric/doomgeneric_y2.c
-          grep -n "main(" /tmp/work/y2-doomgeneric/doomgeneric_y2.c || echo "NO main( IN doomgeneric_y2.c"
+          test -f doomgeneric_y2.c
+          grep -n "main(" doomgeneric_y2.c || echo "NO main( IN doomgeneric_y2.c"
 
           arm-linux-gnueabihf-gcc -O2 -w $INC_FLAGS -c doomgeneric_y2.c -o doomgeneric_y2.o
           arm-linux-gnueabihf-nm -g --defined-only doomgeneric_y2.o | grep main || echo "NO main SYMBOL IN doomgeneric_y2.o"
@@ -82,16 +81,23 @@ jobs:
             esac
           done
 
-          echo "SRCS=$SRCS"
-
+          set +e
           arm-linux-gnueabihf-gcc -O2 -w \
             $INC_FLAGS \
             doomgeneric_y2.o \
             $SRCS \
             $SDK_LIBS \
             -lm -lpthread \
-            -o y2-doomgeneric 2>&1 | tail -n 60
-          test -f y2-doomgeneric
+            -o y2-doomgeneric > /tmp/build.log 2>&1
+          RC=$?
+          set -e
+
+          echo "=== ERRORS & LINKER OUTPUT ==="
+          grep -E "error:|undefined reference|collect2:" /tmp/build.log || true
+          echo "=== LAST 25 LINES ==="
+          tail -n 25 /tmp/build.log
+
+          exit $RC
 
       - name: Upload ARM binary artifact
         uses: actions/upload-artifact@v4
