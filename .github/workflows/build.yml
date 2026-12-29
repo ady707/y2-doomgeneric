@@ -10,26 +10,63 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout app repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Install Y2Linux SDK deps
+      - name: Install cross-compiler and deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y git python3 gcc libsdl2-dev pkg-config gcc-arm-linux-gnueabihf
+          sudo apt-get install -y git python3 make gcc libsdl2-dev pkg-config gcc-arm-linux-gnueabihf
 
-      - name: Fetch Y2Linux SDK and doomgeneric
+      - name: Fetch Y2Linux and doomgeneric
         run: |
           git clone --depth 1 https://github.com/SchulzCode/Y2Linux /tmp/Y2Linux
           git clone --depth 1 https://github.com/ozkl/doomgeneric /tmp/doomgeneric
 
       - name: Stage app folder
         run: |
+          rm -rf /tmp/work/y2-doomgeneric
           mkdir -p /tmp/work/y2-doomgeneric
-          cp -r /tmp/doomgeneric/* /tmp/work/y2-doomgeneric/
+          cp -r /tmp/doomgeneric/doomgeneric/* /tmp/work/y2-doomgeneric/
           cp manifest.json doomgeneric_y2.c /tmp/work/y2-doomgeneric/
+          [ -f doomgeneric.c ] && cp doomgeneric.c /tmp/work/y2-doomgeneric/
+          [ -f doomgeneric.h ] && cp doomgeneric.h /tmp/work/y2-doomgeneric/
           [ -f icon.png ] && cp icon.png /tmp/work/y2-doomgeneric/
+          ls -la /tmp/work/y2-doomgeneric
 
       - name: Check with y2app
         run: |
           export PATH="$PATH:/tmp/Y2Linux/sdk"
-          y2app check /tmp/work/y2-doomgeneric || true
+          which y2app || true
+          y2app check /tmp/work/y2-doomgeneric
+
+      - name: Compile ARM binary with arm-linux-gnueabihf-gcc
+        run: |
+          cd /tmp/work/y2-doomgeneric
+          SDK_INC=$(find /tmp/Y2Linux -name "y2program.h" -exec dirname {} \; | head -n 1 || true)
+          echo "Detected SDK include dir: ${SDK_INC:-none}"
+          INC_FLAGS="-I."
+          if [ -n "$SDK_INC" ]; then
+            INC_FLAGS="$INC_FLAGS -I$SDK_INC"
+          fi
+
+          # Compile all C sources except other doomgeneric_*.c platform backends
+          SRCS=""
+          for f in *.c; do
+            case "$f" in
+              doomgeneric_y2.c) SRCS="$SRCS $f" ;;
+              doomgeneric_*.c) ;;
+              *) SRCS="$SRCS $f" ;;
+            esac
+          done
+
+          arm-linux-gnueabihf-gcc -O2 -Wall -Wextra \
+            $INC_FLAGS \
+            $SRCS \
+            -lm -lpthread \
+            -o y2-doomgeneric
+
+      - name: Upload ARM binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: y2-doomgeneric-armhf
+          path: /tmp/work/y2-doomgeneric/y2-doomgeneric
