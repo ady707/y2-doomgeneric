@@ -1,6 +1,14 @@
 /* DoomGeneric on Y2Linux. The WAD goes in the root of the SD card or Internal Storage. */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
 #include "doomgeneric.h"
 #include "doomkeys.h"
 #include "doomstat.h"
@@ -60,7 +68,7 @@ void DG_DrawFrame(void) {
     uint32_t *dst = y2_pixels(prog);
     int w = y2_width(prog), h = y2_height(prog);
     for (int y = 0; y < h; y++) {
-        const pixel_t *src = DG_ScreenBuffer + y * DOOMGENERIC_RESY / h * DOOMGENERIC_RESX;
+        const pixel_t *src = DG_ScreenBuffer + (size_t)(y * DOOMGENERIC_RESY / h) * DOOMGENERIC_RESX;
         for (int x = 0; x < w; x++)
             *dst++ = src[x * DOOMGENERIC_RESX / w] & 0xffffff;
     }
@@ -80,23 +88,72 @@ int DG_GetKey(int *pressed, unsigned char *key) {
     return 1;
 }
 
-/* Give Doom a path, ending in the WAD's name, to a file the player opened for us. */
+static int copy_fd_to_file(int src_fd, const char *dst_path, size_t *out_size) {
+    int dst_fd = open(dst_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dst_fd < 0) return -1;
+
+    uint8_t buf[16384];
+    size_t total = 0;
+    for (;;) {
+        ssize_t n = read(src_fd, buf, sizeof buf);
+        if (n == 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(dst_fd);
+            unlink(dst_path);
+            return -1;
+        }
+        size_t off = 0;
+        while (off < (size_t)n) {
+            ssize_t w = write(dst_fd, buf + off, (size_t)n - off);
+            if (w <= 0) {
+                if (w < 0 && errno == EINTR) continue;
+                close(dst_fd);
+                unlink(dst_path);
+                return -1;
+            }
+            off += (size_t)w;
+        }
+        total += (size_t)n;
+    }
+
+    close(dst_fd);
+    if (out_size) *out_size = total;
+    return total >= 4 ? 0 : -1;
+}
+
 static const char *find_wad(void) {
-    static const char *names[] = { "doom1.wad", "doom.wad", "doom2.wad", "freedoom1.wad", "freedoom2.wad" };
+    static const char *names[] = {
+        "doom1.wad", "doom.wad", "doom2.wad", "freedoom1.wad", "freedoom2.wad"
+    };
     static const char *places[] = { "sd", "internal" };
     static char path[64];
-    for (int p = 0; p < 2; p++)
+
+    for (int p = 0; p < 2; p++) {
         for (int n = 0; n < 5; n++) {
-            char name[64], target[32];
+            char name[64];
             snprintf(name, sizeof name, "%s/%s", places[p], names[n]);
             int fd = y2_open_file(prog, name);
             if (fd < 0) continue;
-            snprintf(target, sizeof target, "/proc/self/fd/%d", fd);
+
             snprintf(path, sizeof path, "/tmp/%s", names[n]);
-            unlink(path);
-            if (!symlink(target, path)) return path;
+            size_t copied = 0;
+            int ok = copy_fd_to_file(fd, path, &copied);
             close(fd);
+
+            if (ok == 0) {
+                FILE *f = fopen(path, "rb");
+                char hdr[4] = {0};
+                if (f) {
+                    size_t r = fread(hdr, 1, 4, f);
+                    fclose(f);
+                    fprintf(stderr, "WAD %s -> %s (%zu bytes, hdr=%.4s)\n",
+                            name, path, copied, r == 4 ? hdr : "????");
+                }
+                return path;
+            }
         }
+    }
     return NULL;
 }
 
