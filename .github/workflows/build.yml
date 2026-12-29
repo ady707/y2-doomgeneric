@@ -90,7 +90,8 @@ jobs:
             $SRCS \
             $SDK_LIBS \
             -lm -lpthread \
-            -o y2-doomgeneric
+            -o y2-doomgeneric 2>&1 | tail -n 60
+          test -f y2-doomgeneric
 
       - name: Upload ARM binary artifact
         uses: actions/upload-artifact@v4
