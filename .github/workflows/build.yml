@@ -49,19 +49,32 @@ jobs:
             INC_FLAGS="$INC_FLAGS -I$SDK_INC"
           fi
 
-          # Compile all C sources except other doomgeneric_*.c platform backends
+          # Find any SDK archive/shared libs if present
+          SDK_LIBS=$(find /tmp/Y2Linux -type f \( -name "liby2*.a" -o -name "liby2*.so*" \) 2>/dev/null || true)
+          echo "Detected SDK libs: ${SDK_LIBS:-none}"
+
+          # Avoid duplicate main() if doomgeneric.c is in both repo and upstream
+          rm -f /tmp/work/y2-doomgeneric/doomgeneric.c
+          [ -f "$GITHUB_WORKSPACE/doomgeneric.c" ] && cp "$GITHUB_WORKSPACE/doomgeneric.c" /tmp/work/y2-doomgeneric/doomgeneric.c
+
           SRCS=""
           for f in *.c; do
             case "$f" in
-              doomgeneric_y2.c) SRCS="$SRCS $f" ;;
-              doomgeneric_*.c) ;;
-              *) SRCS="$SRCS $f" ;;
+              doomgeneric_y2.c)
+                SRCS="$SRCS $f"
+                ;;
+              doomgeneric_*.c|i_sdl*.c|i_allegro*.c|i_video.c|i_sound.c|i_cdmus.c|i_endoom.c)
+                ;;
+              *)
+                SRCS="$SRCS $f"
+                ;;
             esac
           done
 
-          arm-linux-gnueabihf-gcc -O2 -Wall -Wextra \
+          arm-linux-gnueabihf-gcc -O2 -w \
             $INC_FLAGS \
             $SRCS \
+            $SDK_LIBS \
             -lm -lpthread \
             -o y2-doomgeneric
 
