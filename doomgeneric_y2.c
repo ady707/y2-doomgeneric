@@ -1,13 +1,11 @@
-/* Minimal y2_save boot test for DoomGeneric on Y2Linux. */
+/* DoomGeneric on Y2Linux. The WAD goes in the root of the SD card or Internal Storage. */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
-
 #include "doomgeneric.h"
 #include "doomkeys.h"
 #include "doomstat.h"
@@ -16,18 +14,8 @@
 static y2_program *prog;
 static struct { int pressed; unsigned char key; } queue[64];
 static unsigned head, tail;
-static unsigned char wheel_key;
+static unsigned char wheel_key;      /* the wheel has no release: we send one later */
 static int64_t wheel_until;
-
-static void save_stage(const char *msg) {
-    if (!prog || !msg) return;
-    char buf[160];
-    int n = snprintf(buf, sizeof buf, "stage=%s errno=%d (%s) w=%d h=%d\n",
-                     msg, errno, strerror(errno), y2_width(prog), y2_height(prog));
-    if (n > 0) {
-        y2_save(prog, "boot.txt", buf, (size_t)n);
-    }
-}
 
 static void push(int pressed, unsigned char key) {
     if (!key || tail - head >= 64) return;
@@ -51,11 +39,12 @@ static void button(int pressed, int b) {
     case Y2_NEXT:        push(pressed, KEY_FIRE); break;
     case Y2_PREVIOUS:    push(pressed, KEY_USE); break;
     case Y2_SELECT:      push(pressed, KEY_ENTER); push(pressed, KEY_FIRE); break;
-    case Y2_VOLUME_UP:   push(pressed, 'y'); break;
+    case Y2_VOLUME_UP:   push(pressed, 'y'); break;   /* answers "quit?" prompts */
     case Y2_BACK:        push(pressed, KEY_ESCAPE); break;
     }
 }
 
+/* Handle events, waiting at most ms. */
 static void pump(int ms) {
     int64_t until = y2_ms() + ms;
     for (;;) {
@@ -69,25 +58,16 @@ static void pump(int ms) {
     }
 }
 
-void DG_Init(void) {
-    save_stage("DG_Init");
-}
+void DG_Init(void) {}   /* main() has opened the screen */
 
 void DG_DrawFrame(void) {
     if (!DG_ScreenBuffer || !y2_lit(prog)) return;
     uint32_t *dst = y2_pixels(prog);
     int w = y2_width(prog), h = y2_height(prog);
-    if (!dst || w <= 0 || h <= 0) return;
-
     for (int y = 0; y < h; y++) {
-        int sy = (DOOMGENERIC_RESY > 0) ? (y * DOOMGENERIC_RESY / h) : 0;
-        if (sy >= DOOMGENERIC_RESY) sy = DOOMGENERIC_RESY - 1;
-        const pixel_t *src = DG_ScreenBuffer + (size_t)sy * DOOMGENERIC_RESX;
-        for (int x = 0; x < w; x++) {
-            int sx = (DOOMGENERIC_RESX > 0) ? (x * DOOMGENERIC_RESX / w) : 0;
-            if (sx >= DOOMGENERIC_RESX) sx = DOOMGENERIC_RESX - 1;
-            *dst++ = src[sx] & 0xffffff;
-        }
+        const pixel_t *src = DG_ScreenBuffer + y * DOOMGENERIC_RESY / h * DOOMGENERIC_RESX;
+        for (int x = 0; x < w; x++)
+            *dst++ = src[x * DOOMGENERIC_RESX / w] & 0xffffff;
     }
     y2_present(prog);
 }
@@ -105,21 +85,112 @@ int DG_GetKey(int *pressed, unsigned char *key) {
     return 1;
 }
 
-static int copy_fd_to_file(int src_fd, const char *dst_path, size_t *out_size) {
-    int dst_fd = open(dst_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (dst_fd < 0) return -1;
+/* Text on a black screen. */
+static void message(const char *title, const char *text) {
+    y2_fill(prog, 0, 0, y2_width(prog), y2_height(prog), 0);
+    y2_text(prog, 12, 20, title, 0xffffff);
+    int y = 70;
+    while (*text && y < y2_height(prog) - 30) {
+        char line[128];
+        size_t n = strcspn(text, "\n"), fit = y2_text_fit(text, y2_width(prog) - 24, Y2_NORMAL);
+        if (fit && fit < n) n = fit;
+        if (n >= sizeof line) n = sizeof line - 1;
+        memcpy(line, text, n);
+        line[n] = 0;
+        y2_text(prog, 12, y, line, 0xcccccc);
+        y += y2_line_height(Y2_NORMAL);
+        text += n;
+        if (*text == '\n') text++;
+    }
+    y2_present(prog);
+}
 
-    uint8_t buf[16384];
-    size_t total = 0;
+static void hold(void) {   /* keep a message up until the player ends us */
     for (;;) {
-        ssize_t n = read(src_fd, buf, sizeof buf);
-        if (n == 0) break;
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            close(dst_fd);
-            unlink(dst_path);
-            return -1;
+        y2_event e = y2_wait(prog, -1);
+        if (e.kind == Y2_END) _exit(0);
+        if (e.kind == Y2_REDRAW) y2_present(prog);
+    }
+}
+
+/* Show the end of what Doom printed. */
+static void failed(const char *why) {
+    static char log[401];
+    fflush(NULL);
+    int fd = open("log.txt", O_RDONLY);
+    if (fd >= 0) {
+        off_t end = lseek(fd, 0, SEEK_END);
+        lseek(fd, end > 400 ? end - 400 : 0, SEEK_SET);
+        ssize_t n = read(fd, log, 400);
+        log[n > 0 ? n : 0] = 0;
+    }
+    char *p = log + strlen(log);
+    while (p > log && p[-1] == '\n') *--p = 0;
+    for (int lines = 0; p > log; p--)
+        if (p[-1] == '\n' && ++lines == 3) break;   /* the last three lines */
+    message(why, p);
+    hold();
+}
+
+static void on_end(int status, void *unused) {
+    (void)unused;
+    if (status) failed("Doom stopped with an error:");
+}
+
+static void on_crash(int sig) {
+    signal(sig, SIG_DFL);
+    failed(sig == SIGSEGV ? "Doom crashed (SIGSEGV)" : sig == SIGBUS ? "Doom crashed (SIGBUS)" : "Doom crashed");
+}
+
+/* Copy a WAD from the player into our own folder: we may only read it through the descriptor. */
+static const char *find_wad(void) {
+    static const char *names[] = { "doom1.wad", "doom.wad", "doom2.wad", "freedoom1.wad", "freedoom2.wad" };
+    static const char *places[] = { "sd", "internal" };
+    for (int p = 0; p < 2; p++)
+        for (int n = 0; n < 5; n++) {
+            char name[64];
+            snprintf(name, sizeof name, "%s/%s", places[p], names[n]);
+            int in = y2_open_file(prog, name);
+            if (in < 0) continue;
+            struct stat from, to;
+            if (!fstat(in, &from) && !stat(names[n], &to) && from.st_size == to.st_size) {
+                close(in);
+                return names[n];
+            }
+            message("Loading...", names[n]);
+            static char buf[65536];
+            int out = open("wad.part", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            ssize_t got = -1;
+            while (out >= 0 && (got = read(in, buf, sizeof buf)) > 0)
+                if (write(out, buf, got) != got) { got = -1; break; }
+            close(in);
+            if (out < 0 || close(out) || got < 0 || rename("wad.part", names[n])) {
+                message("Could not copy the WAD", strerror(errno));
+                hold();
+            }
+            return names[n];
         }
-        size_t off = 0;
-        while (off < (size_t)n) {
-            ssize_t w = write(dst_fd, buf + off, (
+    return NULL;
+}
+
+int main(void) {
+    if (!(prog = y2_open())) { perror("y2_open"); return 1; }
+    const char *data = getenv("Y2_PROGRAM_DATA");   /* ours to write, and kept */
+    if (chdir(data ? data : "/tmp")) { message("No data folder", strerror(errno)); hold(); }
+    const char *wad = find_wad();
+    if (!wad) {
+        message("No WAD found.", "Put doom1.wad on the SD card. Hold Back to leave.");
+        hold();
+    }
+    if (freopen("log.txt", "w", stderr) && freopen("log.txt", "a", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
+    if (freopen("log.txt", "a", stdout)) setvbuf(stdout, NULL, _IONBF, 0);
+    on_exit(on_end, NULL);
+    signal(SIGSEGV, on_crash);
+    signal(SIGBUS, on_crash);
+    signal(SIGABRT, on_crash);
+    signal(SIGFPE, on_crash);
+    static char *args[] = { "doom", "-iwad", NULL, NULL };
+    args[2] = (char *)wad;
+    doomgeneric_Create(3, args);
+    for (;;) doomgeneric_Tick();
+}
