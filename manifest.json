@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "y2-doomgeneric",
   "name": "Doom",
-  "version": "1",
+  "version": "2",
   "api": 2,
   "role": "app",
   "exec": "y2-doomgeneric",
